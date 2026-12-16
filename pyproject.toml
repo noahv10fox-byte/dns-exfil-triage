@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dns-exfil-triage"
+version = "0.1.0"
+description = "Offline DNS query log triage: long or high-entropy labels, risky record types, subdomain fan-out and high-volume clients."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ciberespai Team" }]
+keywords = ["dns", "exfiltration", "tunneling", "triage", "blue-team", "dfir", "cli"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Environment :: Console",
+    "Topic :: Security",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "ruff>=0.6",
+    "mypy>=1.8",
+]
+
+[project.urls]
+Homepage = "https://github.com/noahv10fox-byte/dns-exfil-triage"
+Repository = "https://github.com/noahv10fox-byte/dns-exfil-triage"
+Issues = "https://github.com/noahv10fox-byte/dns-exfil-triage/issues"
+
+[project.scripts]
+dns-exfil-triage = "dns_exfil_triage.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+dns_exfil_triage = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=dns_exfil_triage --cov-branch --cov-report=term-missing --cov-fail-under=85"
+pythonpath = ["src"]
+
+[tool.coverage.run]
+branch = true
+source = ["dns_exfil_triage"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4", "SIM"]
+
+[tool.mypy]
+python_version = "3.10"
+disallow_untyped_defs = true
+check_untyped_defs = true
+warn_unused_ignores = true
+no_implicit_optional = true
+files = ["src"]
+mypy_path = "src"
