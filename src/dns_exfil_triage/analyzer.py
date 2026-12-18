@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any
@@ -40,6 +41,10 @@ class Thresholds:
     max_queries: int = 50
     max_domains: int = 25
     max_label_depth: int = 5
+    max_risky_queries: int = 10
+
+
+_ENCODED_LABEL_RE = re.compile(r"^[a-z0-9+/=_-]+$")
 
 
 def label_entropy(label: str) -> float:
@@ -91,6 +96,7 @@ def analyze(queries: list[DnsQuery], thresholds: Thresholds | None = None) -> di
     long_label: dict[str, list[str]] = defaultdict(list)
     long_qname: dict[str, list[str]] = defaultdict(list)
     high_entropy: dict[str, list[str]] = defaultdict(list)
+    encoded_labels: dict[str, list[str]] = defaultdict(list)
     transfers: dict[str, list[str]] = defaultdict(list)
     deep_names: dict[str, list[str]] = defaultdict(list)
     suspicious_tlds: dict[str, list[str]] = defaultdict(list)
@@ -107,6 +113,17 @@ def analyze(queries: list[DnsQuery], thresholds: Thresholds | None = None) -> di
         if query.qtype in TRANSFER_QTYPES and query.qname not in transfers[client]:
             transfers[client].append(query.qname)
         labels = [label for label in query.qname.split(".") if label]
+        for label in labels:
+            if (
+                12 <= len(label) < config.max_label_length
+                and _ENCODED_LABEL_RE.match(label)
+                and any(char.isdigit() for char in label)
+                and any(char.isalpha() for char in label)
+                and label_entropy(label) >= 3.0
+                and query.qname not in encoded_labels[client]
+            ):
+                encoded_labels[client].append(query.qname)
+                break
         if len(labels) > config.max_label_depth and query.qname not in deep_names[client]:
             deep_names[client].append(query.qname)
         if labels and labels[-1] in SUSPICIOUS_TLDS and query.qname not in suspicious_tlds[client]:
@@ -205,6 +222,33 @@ def analyze(queries: list[DnsQuery], thresholds: Thresholds | None = None) -> di
                 "message": "queries use a top-level domain common in abuse campaigns",
             }
         )
+    for client, examples in encoded_labels.items():
+        findings.append(
+            {
+                "client": client,
+                "rule": "encoded_subdomain",
+                "severity": "medium",
+                "count": len(examples),
+                "examples": examples[:3],
+                "message": "queries use encoded-looking labels typical of DNS tunnels",
+            }
+        )
+    for client, counts in client_risky.items():
+        total = sum(counts.values())
+        if total >= config.max_risky_queries:
+            findings.append(
+                {
+                    "client": client,
+                    "rule": "risky_qtype_burst",
+                    "severity": "high",
+                    "count": total,
+                    "examples": [],
+                    "message": (
+                        f"{total} TXT/NULL/ANY queries from one client "
+                        f"(threshold {config.max_risky_queries})"
+                    ),
+                }
+            )
     for (client, domain), names in fanout.items():
         if len(names) >= config.unique_subdomains:
             findings.append(
@@ -288,6 +332,7 @@ def analyze(queries: list[DnsQuery], thresholds: Thresholds | None = None) -> di
             "max_queries": config.max_queries,
             "max_domains": config.max_domains,
             "max_label_depth": config.max_label_depth,
+            "max_risky_queries": config.max_risky_queries,
         },
         "findings": findings,
         "clients": clients,

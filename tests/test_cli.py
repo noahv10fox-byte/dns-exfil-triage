@@ -70,8 +70,8 @@ def test_cli_version_and_invalid_options(tmp_path: Path, capsys: Any) -> None:
         main(["--version"])
     except SystemExit as exc:
         assert exc.code == 0
-    assert __version__ == "0.2.0"
-    assert "0.2.0" in capsys.readouterr().out
+    assert __version__ == "0.3.0"
+    assert "0.3.0" in capsys.readouterr().out
 
     for args in (
         ["x", "--max-label-length", "0"],

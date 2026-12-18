@@ -57,16 +57,26 @@ def _parse_json_line(line: str, source: str, number: int) -> DnsQuery | None:
         return None
     if not isinstance(payload, dict):
         return None
-    client = _first_text(payload, ("client", "src_ip", "src", "source"))
+    nested: dict[str, object] = {}
+    for wrapper in ("query", "dns", "dns_question", "request"):
+        candidate = payload.get(wrapper)
+        if isinstance(candidate, dict):
+            nested = candidate
+            break
+    merged = {**payload, **nested}
+    client = _first_text(
+        merged, ("client", "src_ip", "src_ip_addr", "client_ip", "srcaddr", "src", "source")
+    )
     if client is None and isinstance(payload.get("id"), dict):
         inner = payload["id"]
         assert isinstance(inner, dict)
         client = _first_text(inner, ("orig_h", "host"))
-    qname = _first_text(payload, ("qname", "query", "domain", "name"))
+    qname = _first_text(merged, ("qname", "query", "query_name", "q_name", "domain", "name"))
     if qname is None:
         return None
-    qtype = _first_text(payload, ("qtype", "type", "record_type")) or "A"
-    timestamp = _first_text(payload, ("timestamp", "ts", "time"))
+    raw_qtype = _first_text(merged, ("qtype", "query_type", "type", "record_type")) or "A"
+    qtype = ZEEK_QTYPES.get(raw_qtype, raw_qtype) if raw_qtype.isdigit() else raw_qtype
+    timestamp = _first_text(merged, ("timestamp", "ts", "time", "time_unix_nano"))
     return DnsQuery(
         source=source,
         line=number,

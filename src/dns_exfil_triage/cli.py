@@ -10,7 +10,12 @@ from typing import Any
 
 from dns_exfil_triage import __version__
 from dns_exfil_triage.analyzer import SEVERITY_RANK, Thresholds, analyze
-from dns_exfil_triage.gate import add_common_arguments, finish_output
+from dns_exfil_triage.gate import (
+    add_common_arguments,
+    finish_output,
+    load_config,
+    resolve_min_severity,
+)
 from dns_exfil_triage.parser import ParsedDnsLog, merge, parse_text, parse_zeek
 
 PROG = "dns-exfil-triage"
@@ -78,6 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=5,
         help="Label count above which nested_label_depth is reported (default: 5).",
     )
+    parser.add_argument(
+        "--max-risky-queries",
+        type=_positive_int,
+        default=10,
+        help="TXT/NULL/ANY queries per client that trigger risky_qtype_burst (default: 10).",
+    )
     add_common_arguments(parser, __version__, PROG)
     return parser
 
@@ -128,6 +139,12 @@ def _looks_like_zeek(text: str) -> bool:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        config = load_config(args.config)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    min_severity = resolve_min_severity(args, config)
     parsed = ParsedDnsLog()
     errors: list[dict[str, str]] = []
     scanned = 0
@@ -154,10 +171,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_queries=args.max_queries,
         max_domains=args.max_domains,
         max_label_depth=args.max_label_depth,
+        max_risky_queries=args.max_risky_queries,
     )
     result = analyze(parsed.queries, thresholds)
     result["summary"]["malformed_lines"] = len(parsed.malformed_lines)
-    threshold = SEVERITY_RANK[args.min_severity]
+    threshold = SEVERITY_RANK[min_severity]
     result["findings"] = [
         item for item in result["findings"] if SEVERITY_RANK[item["severity"]] <= threshold
     ]
@@ -169,4 +187,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         render_text,
         scanned=scanned,
         errors=errors,
+        config=config,
     )
