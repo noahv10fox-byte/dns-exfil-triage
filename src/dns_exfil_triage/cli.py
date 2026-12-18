@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from dns_exfil_triage import __version__
-from dns_exfil_triage.analyzer import Thresholds, analyze
-from dns_exfil_triage.parser import ParsedDnsLog, merge, parse_text
+from dns_exfil_triage.analyzer import SEVERITY_RANK, Thresholds, analyze
+from dns_exfil_triage.gate import add_common_arguments, finish_output
+from dns_exfil_triage.parser import ParsedDnsLog, merge, parse_text, parse_zeek
+
+PROG = "dns-exfil-triage"
 
 
 def _positive_int(value: str) -> int:
@@ -30,11 +32,16 @@ def _entropy(value: str) -> float:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="dns-exfil-triage",
+        prog=PROG,
         description="Triage DNS query logs for exfiltration and tunneling patterns.",
     )
     parser.add_argument("files", nargs="+", help="DNS query log files to analyze.")
-    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
+    parser.add_argument(
+        "--input-format",
+        choices=("auto", "text", "zeek"),
+        default="auto",
+        help="Input format: BIND/dnsmasq/unbound/json lines or Zeek dns.log (default: auto).",
+    )
     parser.add_argument(
         "--max-label-length",
         type=_positive_int,
@@ -60,11 +67,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Queries per client that trigger high_volume (default: 50).",
     )
     parser.add_argument(
-        "--fail-on-findings",
-        action="store_true",
-        help="Exit with status 1 when at least one finding is reported.",
+        "--max-domains",
+        type=_positive_int,
+        default=25,
+        help="Distinct parent domains per client that trigger base_domain_fanout (default: 25).",
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--max-label-depth",
+        type=_positive_int,
+        default=5,
+        help="Label count above which nested_label_depth is reported (default: 5).",
+    )
+    add_common_arguments(parser, __version__, PROG)
     return parser
 
 
@@ -102,6 +116,15 @@ def render_text(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _looks_like_zeek(text: str) -> bool:
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        return line.startswith(("#separator", "#fields", "#types", "#path", "#open"))
+    return False
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -117,23 +140,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"warning: {raw_path}: {exc}", file=sys.stderr)
             continue
         scanned += 1
-        merge(parsed, parse_text(text, source=raw_path))
+        use_zeek = args.input_format == "zeek" or (
+            args.input_format == "auto" and _looks_like_zeek(text)
+        )
+        merge(
+            parsed,
+            parse_zeek(text, source=raw_path) if use_zeek else parse_text(text, source=raw_path),
+        )
     thresholds = Thresholds(
         max_label_length=args.max_label_length,
         min_entropy=args.min_entropy,
         unique_subdomains=args.unique_subdomains,
         max_queries=args.max_queries,
+        max_domains=args.max_domains,
+        max_label_depth=args.max_label_depth,
     )
     result = analyze(parsed.queries, thresholds)
-    result["summary"]["files_scanned"] = scanned
     result["summary"]["malformed_lines"] = len(parsed.malformed_lines)
-    result["errors"] = errors
-    if args.json:
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-    else:
-        print(render_text(result))
-    if scanned == 0 and errors:
-        return 2
-    if args.fail_on_findings and result["findings"]:
-        return 1
-    return 0
+    threshold = SEVERITY_RANK[args.min_severity]
+    result["findings"] = [
+        item for item in result["findings"] if SEVERITY_RANK[item["severity"]] <= threshold
+    ]
+    return finish_output(
+        result,
+        args,
+        PROG,
+        __version__,
+        render_text,
+        scanned=scanned,
+        errors=errors,
+    )

@@ -2,14 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.1.0] - 2026-12-16
+## [0.2.0] - 2026-12-18
 
 ### Added
 
-- Parse dnsmasq query lines, Unbound `query:` lines, BIND 9 query logs, and JSON lines with common field names.
-- Detect long labels, long query names, high-entropy labels, TXT/NULL/ANY queries, parent-domain fan-out, and high-volume clients.
-- Configurable thresholds and per-client summary.
-- Text and JSON reports, plus `--fail-on-findings`.
-- CLI entry point `dns-exfil-triage`.
+- Added Zeek `dns.log` TSV parser and `--input-format {auto,text,zeek}`.
+- Added `zone_transfer_attempt`, `nested_label_depth`, `suspicious_tld`, and `base_domain_fanout` rules.
+- Added `--max-domains` and `--max-label-depth` thresholds.
+- Added common CI gate: `--format text|json|sarif`, `--fail-on`, `--min-severity`, `--ignore`, `--baseline`/`--write-baseline`.
 
+### Changed
+
+- Raised the coverage gate to 90% branch coverage and added gate, fuzz, and edge-case tests.
+- Updated README with new input formats, gate options, a real output example, and declared limits.
+
+## [0.1.0] - 2026-12-16
+
+Initial release.
+
+[0.2.0]: https://github.com/noahv10fox-byte/dns-exfil-triage/releases/tag/v0.2.0
 [0.1.0]: https://github.com/noahv10fox-byte/dns-exfil-triage/releases/tag/v0.1.0

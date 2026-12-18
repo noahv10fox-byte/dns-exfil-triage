@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dns-exfil-triage"
-version = "0.1.0"
+version = "0.2.0"
 description = "Offline DNS query log triage: long or high-entropy labels, risky record types, subdomain fan-out and high-volume clients."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -46,7 +46,7 @@ dns_exfil_triage = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=dns_exfil_triage --cov-branch --cov-report=term-missing --cov-fail-under=85"
+addopts = "--cov=dns_exfil_triage --cov-branch --cov-report=term-missing --cov-fail-under=90"
 pythonpath = ["src"]
 
 [tool.coverage.run]

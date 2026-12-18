@@ -1,37 +1,23 @@
 # dns-exfil-triage
 
-`dns-exfil-triage` is an offline Python CLI that triages DNS query logs for
-exfiltration and tunneling patterns. It looks for long labels, high-entropy
-labels, risky record types, many unique names under one parent domain, and
-high-volume clients. Version **0.1.0**.
+`dns-exfil-triage` is an offline Python CLI that triages DNS query logs for exfiltration and tunneling patterns. It detects long and high-entropy labels, TXT/NULL/ANY abuse, parent-domain fan-out, zone transfer attempts, and suspicious TLDs. Version **0.2.0**.
 
-It reads local files only. It does not capture traffic, resolve names, or
-contact the network.
+It reads local files only. It never edits configuration, runs external tools, or contacts the network.
+
+## What it checks
+
+- Supports dnsmasq query lines, Unbound `query:` lines, BIND 9 query logs, JSON lines, and Zeek `dns.log` TSV.
+- **high** – long labels, long query names, high-entropy labels, TXT/NULL/ANY queries, high-volume clients, `base_domain_fanout` (many unique subdomains under one parent), and `zone_transfer_attempt` (AXFR/IXFR).
+- **medium** – `suspicious_tld` for TLDs commonly abused for exfiltration.
+- **low** – `nested_label_depth` when a name exceeds the configured label depth.
+- Configurable thresholds with `--max-label-length`, `--min-entropy`, `--unique-subdomains`, `--max-queries`, `--max-domains`, and `--max-label-depth`.
+- Per-client summary with rule, severity, and count.
+
+Malformed or unreadable records are counted and reported, not raised as errors.
 
 ## Input formats
 
-- **dnsmasq:** `query[A] name.example from 10.0.0.5`
-- **Unbound:** `info: query: 10.0.0.5 name.example. TXT IN`
-- **BIND 9 query log:** `client @0x... 10.0.0.5#53001 (name.example): query: name.example IN A +E(0) (10.0.0.1)`
-- **JSON lines:** objects with a client field (`client`, `src_ip`, `src`, `source`,
-  or nested `id.orig_h`), a name field (`qname`, `query`, `domain`, `name`), and
-  optional `qtype`/`type`/`record_type` and `timestamp`/`ts`/`time` fields.
-
-Query names are lowercased and trailing dots are removed. Unknown lines are
-counted as malformed.
-
-## Checks
-
-- **high – `domain_fanout`:** one client sends at least `--unique-subdomains`
-  unique query names under the same parent domain.
-- **medium – `high_entropy_label`:** a label of at least 16 characters reaches
-  `--min-entropy` bits per character (default 3.5).
-- **medium – `long_label`:** a label reaches `--max-label-length` characters
-  (default 40).
-- **medium – `long_qname`:** the full query name reaches 80 characters.
-- **medium – `risky_qtype`:** TXT, NULL, or ANY queries.
-- **medium – `high_volume`:** one client sends at least `--max-queries` queries
-  (default 50).
+Plain text log lines, JSON lines, and Zeek `dns.log` TSV (`--input-format {auto,text,zeek}`). Zeek TSV skips `#` header lines and reads the standard `ts uid id.orig_h id.orig_p id.resp_h id.resp_p proto trans_id query qclass qclass_name qtype qtype_name rcode ...` columns.
 
 ## Install
 
@@ -50,87 +36,77 @@ python -m pip install -e ".[dev]"
 ## Usage
 
 ```bash
-dns-exfil-triage dns.log
-dns-exfil-triage dns.log --json
-dns-exfil-triage dns.log --unique-subdomains 5 --min-entropy 3.8
-dns-exfil-triage dns.log --fail-on-findings
-python -m dns_exfil_triage dns.log
+dns-exfil-triage dnsmasq.log unbound.log
+dns-exfil-triage zeek-dns.log --input-format zeek --fail-on high
+dns-exfil-triage queries.jsonl --min-severity medium --format sarif
+dns-exfil-triage queries.log --write-baseline baseline.json
+python -m dns_exfil_triage queries.log
 ```
 
-Options:
+### Common CI gate options
 
 | Option | Meaning |
 | --- | --- |
-| `--json` | Print a machine-readable JSON report |
-| `--max-label-length N` | Label length that triggers `long_label` (default: 40) |
-| `--min-entropy F` | Entropy threshold from 0 to 8 for long labels (default: 3.5) |
-| `--unique-subdomains N` | Unique names under one parent domain for fan-out (default: 8) |
-| `--max-queries N` | Queries per client for `high_volume` (default: 50) |
-| `--fail-on-findings` | Exit with status 1 when at least one finding is reported |
-| `--version` | Print the version |
+| `--format {text,json,sarif}` | Output format (default: `text`). `--json` is kept as an alias for `--format json`. |
+| `--min-severity {low,medium,high}` | Only report findings at or above this severity (default: `low`). |
+| `--fail-on {any,high,medium,low}` | Exit with status 1 when a remaining finding meets the threshold (`--fail-on-findings` is an alias for `--fail-on any`). |
+| `--ignore RULE[,RULE]` | Drop findings whose rule matches the comma-separated names or glob patterns. |
+| `--baseline FILE` | Hide findings whose fingerprint exists in a baseline JSON file. |
+| `--write-baseline FILE` | Write the current finding fingerprints to FILE and exit 0. |
+| `--version` | Print the version. |
 
-Exit codes: `0` for a completed scan, `1` when `--fail-on-findings` is set and
-findings remain, `2` when no input file could be read. Unreadable files produce
-warnings on stderr and entries in `errors`.
+Exit codes: `0` for a completed scan with no failing condition, `1` when a `--fail-on` condition is met by findings that remain after ignore, baseline, and severity filtering, and `2` when no input file could be read or the baseline file is invalid. Unreadable files produce warnings on stderr and entries in `errors`. `--write-baseline` always exits `0` after a successful scan.
+
+Baseline entries store a truncated SHA-256 fingerprint of each finding, computed from stable fields only (rule, message, source, and similar values) and ignoring volatile fields such as line numbers, counts, examples, and timestamps. To refresh an accepted-risk baseline:
+
+```bash
+dns-exfil-triage queries.log --write-baseline baseline.json
+dns-exfil-triage queries.log --baseline baseline.json --fail-on any --format sarif > report.sarif
+```
 
 ### Real output example
 
-Input `dns.log` contained 8 long queries under `exfil.example`, 1 TXT query,
-1 normal query from `10.0.0.6`, and 1 malformed line.
+Input `queries.log`:
+
+```text
+Dec 18 00:00:01 dnsmasq[1]: query[A] aGVsbG8gd29ybGQxMjM0NTY3ODkwMTIzNDU2.exfil.example from 10.0.0.5
+Dec 18 00:00:02 dnsmasq[1]: query[TXT] aGVsbG8gd29ybGQxMjM0NTY3ODkwMTIzNDU2.exfil.example from 10.0.0.5
+Dec 18 00:00:03 dnsmasq[1]: query[AAAA] cdn.example.net from 10.0.0.6
+```
 
 Command:
 
 ```bash
-dns-exfil-triage dns.log
+dns-exfil-triage queries.log
 ```
 
-Real output:
+Output:
 
 ```text
-Scanned 1 file(s): 10 quer(ies), 1 malformed line(s), 2 client(s), 1 flagged.
-Findings (4):
-  [HIGH] 10.0.0.5 domain_fanout domain=exfil.example: 9 unique names under one parent domain (threshold 8) examples=a1b2c3d4e5f6a7b8c9d0e1f2g3h4i5j6k7l8.exfil.example, exfil00a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6.exfil.example, exfil01a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6.exfil.example
-  [MEDIUM] 10.0.0.5 high_entropy_label: long labels reach entropy 3.50 bits per character examples=exfil00a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6.exfil.example, exfil01a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6.exfil.example, exfil02a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6.exfil.example
-  [MEDIUM] 10.0.0.5 long_label: queries contain a label of at least 40 characters examples=exfil00a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6.exfil.example, exfil01a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6.exfil.example, exfil02a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6.exfil.example
+Scanned 1 file(s): 3 quer(ies), 0 malformed line(s), 2 client(s), 1 flagged.
+Findings (2):
+  [MEDIUM] 10.0.0.5 high_entropy_label: long labels reach entropy 3.50 bits per character examples=agvsbg8gd29ybgqxmjm0nty3odkwmtizndu2.exfil.example
   [MEDIUM] 10.0.0.5 risky_qtype: TXT, NULL, or ANY queries are often used for DNS tunneling
 Clients:
-  10.0.0.5: queries=9 unique=9 max_label=55 max_entropy=4.39 risky=TXT=1 flagged=yes
+  10.0.0.5: queries=2 unique=1 max_label=36 max_entropy=4.41 risky=TXT=1 flagged=yes
   10.0.0.6: queries=1 unique=1 max_label=7 max_entropy=0.0 risky=none flagged=no
 ```
-
-With `--json`, the report contains `summary`, `thresholds`, `findings`,
-`clients`, and `errors`. Each finding has `client`, `rule`, `severity`,
-`count`, `examples`, `message`, and `domain` or `qtypes` when relevant.
 
 ## Tests and CI
 
 ```bash
-ruff check .
 ruff format --check .
+ruff check .
 mypy src
-pytest --cov=dns_exfil_triage --cov-branch --cov-fail-under=85
+pytest -q --cov=dns_exfil_triage --cov-branch --cov-fail-under=90
+python -m build
 ```
 
-CI runs these checks on Python 3.10, 3.11, and 3.12. A `v*` tag runs the
-release workflow, checks the tag against `pyproject.toml`, builds the wheel and
-source distribution, and uploads both to a GitHub release.
+The GitHub Actions workflow runs the same checks on Python 3.10, 3.11, and 3.12 and enforces 90% branch coverage. Tests cover parsers, analyzers, CLI behavior, gate and baseline logic, corrupt input, and seeded fuzz cases.
 
 ## Honest limits
 
-- Detection is heuristic and offline. Long labels, high entropy, and TXT
-  queries also occur in legitimate services such as tracking, antivirus,
-  CDNs, and DNS-based authentication. Treat findings as leads, not proof.
-- Parent domains are taken from the last two labels. Public suffixes such as
-  `co.uk` or `com.au` are not modeled, so fan-out can be grouped under a
-  suffix instead of a true registrable domain.
-- Entropy is calculated per label, not for the whole query. Encoded data split
-  across many short labels can be missed.
-- Only the four documented log formats are parsed. Other DNS server formats,
-  pcap files, and binary logs are not supported.
-- Client identity is taken from the log line. NAT, shared resolvers, and
-  missing client fields can merge or hide the real source.
-- Thresholds are global; there is no per-client allowlist, baseline, or
-  time-window analysis. High-volume counts cover the whole input file.
-- Duplicate query names are counted in `queries` and `high_volume` but are
-  deduplicated for fan-out and unique-name metrics.
-- The tool does not inspect DNS answers, payloads, or response sizes.
+- Statistics are computed over the whole input passed in one run; periodic thresholds apply to the complete file, not per time window.
+- Entropy and fan-out checks are heuristics and can be noisy on CDNs, telemetry, or search services.
+- Zeek TSV parsing expects the default tab-separated field order; custom `Log::default_field_separator` or field order is not supported.
+- Detection is heuristic and meant to speed up human review; it is not a compliance certification or a replacement for reading the configuration.

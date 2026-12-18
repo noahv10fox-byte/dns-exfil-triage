@@ -11,6 +11,21 @@ from dns_exfil_triage.parser import DnsQuery
 
 SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
 RISKY_QTYPES = {"TXT", "NULL", "ANY"}
+TRANSFER_QTYPES = {"AXFR", "IXFR"}
+SUSPICIOUS_TLDS = {
+    "cf",
+    "click",
+    "cc",
+    "gq",
+    "ml",
+    "pw",
+    "su",
+    "tk",
+    "top",
+    "ws",
+    "xyz",
+    "zip",
+}
 
 
 @dataclass(frozen=True)
@@ -23,6 +38,8 @@ class Thresholds:
     min_entropy_label_length: int = 16
     unique_subdomains: int = 8
     max_queries: int = 50
+    max_domains: int = 25
+    max_label_depth: int = 5
 
 
 def label_entropy(label: str) -> float:
@@ -74,14 +91,26 @@ def analyze(queries: list[DnsQuery], thresholds: Thresholds | None = None) -> di
     long_label: dict[str, list[str]] = defaultdict(list)
     long_qname: dict[str, list[str]] = defaultdict(list)
     high_entropy: dict[str, list[str]] = defaultdict(list)
+    transfers: dict[str, list[str]] = defaultdict(list)
+    deep_names: dict[str, list[str]] = defaultdict(list)
+    suspicious_tlds: dict[str, list[str]] = defaultdict(list)
+    client_domains: dict[str, set[str]] = defaultdict(set)
 
     for query in queries:
         client = query.client
         client_queries[client] += 1
         client_unique[client].add(query.qname)
+        client_domains[client].add(base_domain(query.qname))
         if query.qtype in RISKY_QTYPES:
             client_risky[client][query.qtype] += 1
         fanout[(client, base_domain(query.qname))].add(query.qname)
+        if query.qtype in TRANSFER_QTYPES and query.qname not in transfers[client]:
+            transfers[client].append(query.qname)
+        labels = [label for label in query.qname.split(".") if label]
+        if len(labels) > config.max_label_depth and query.qname not in deep_names[client]:
+            deep_names[client].append(query.qname)
+        if labels and labels[-1] in SUSPICIOUS_TLDS and query.qname not in suspicious_tlds[client]:
+            suspicious_tlds[client].append(query.qname)
 
         is_long_label, is_entropy, entropy, max_label = _query_signal(query.qname, config)
         client_max_label[client] = max(client_max_label[client], max_label)
@@ -143,6 +172,39 @@ def analyze(queries: list[DnsQuery], thresholds: Thresholds | None = None) -> di
                     "message": "TXT, NULL, or ANY queries are often used for DNS tunneling",
                 }
             )
+    for client, examples in transfers.items():
+        findings.append(
+            {
+                "client": client,
+                "rule": "zone_transfer_attempt",
+                "severity": "high",
+                "count": len(examples),
+                "examples": examples[:3],
+                "message": "AXFR or IXFR zone transfer query observed",
+            }
+        )
+    for client, examples in deep_names.items():
+        findings.append(
+            {
+                "client": client,
+                "rule": "nested_label_depth",
+                "severity": "low",
+                "count": len(examples),
+                "examples": examples[:3],
+                "message": (f"queries have more than {config.max_label_depth} labels"),
+            }
+        )
+    for client, examples in suspicious_tlds.items():
+        findings.append(
+            {
+                "client": client,
+                "rule": "suspicious_tld",
+                "severity": "medium",
+                "count": len(examples),
+                "examples": examples[:3],
+                "message": "queries use a top-level domain common in abuse campaigns",
+            }
+        )
     for (client, domain), names in fanout.items():
         if len(names) >= config.unique_subdomains:
             findings.append(
@@ -156,6 +218,21 @@ def analyze(queries: list[DnsQuery], thresholds: Thresholds | None = None) -> di
                     "message": (
                         f"{len(names)} unique names under one parent domain "
                         f"(threshold {config.unique_subdomains})"
+                    ),
+                }
+            )
+    for client, domains in client_domains.items():
+        if len(domains) >= config.max_domains:
+            findings.append(
+                {
+                    "client": client,
+                    "rule": "base_domain_fanout",
+                    "severity": "high",
+                    "count": len(domains),
+                    "examples": sorted(domains)[:3],
+                    "message": (
+                        f"{len(domains)} distinct parent domains from one client "
+                        f"(threshold {config.max_domains})"
                     ),
                 }
             )
@@ -209,6 +286,8 @@ def analyze(queries: list[DnsQuery], thresholds: Thresholds | None = None) -> di
             "min_entropy_label_length": config.min_entropy_label_length,
             "unique_subdomains": config.unique_subdomains,
             "max_queries": config.max_queries,
+            "max_domains": config.max_domains,
+            "max_label_depth": config.max_label_depth,
         },
         "findings": findings,
         "clients": clients,

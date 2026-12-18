@@ -119,6 +119,80 @@ def parse_text(text: str, source: str = "<stdin>") -> ParsedDnsLog:
     return parsed
 
 
+ZEEK_QTYPES = {
+    "1": "A",
+    "2": "NS",
+    "5": "CNAME",
+    "6": "SOA",
+    "12": "PTR",
+    "15": "MX",
+    "16": "TXT",
+    "28": "AAAA",
+    "33": "SRV",
+    "251": "IXFR",
+    "252": "AXFR",
+    "255": "ANY",
+}
+
+
+def parse_zeek(text: str, source: str = "<stdin>") -> ParsedDnsLog:
+    """Parse Zeek dns.log TSV output with #fields headers."""
+
+    parsed = ParsedDnsLog()
+    separator = "\t"
+    fields: list[str] = []
+    for number, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.rstrip("\r")
+        if not line:
+            continue
+        if line.startswith("#separator"):
+            value = line[len("#separator") :].strip()
+            if value in {"\\x09", "\\t"}:
+                separator = "\t"
+            elif value:
+                separator = value
+            continue
+        if line.startswith("#fields"):
+            rest = line[len("#fields") :].strip(" \t")
+            fields = (
+                [part.strip() for part in rest.split(separator)]
+                if separator in rest
+                else rest.split()
+            )
+            continue
+        if line.startswith("#"):
+            continue
+        if not fields:
+            parsed.malformed_lines.append((source, number, line[:200]))
+            continue
+        columns = line.split(separator)
+        if len(columns) != len(fields):
+            parsed.malformed_lines.append((source, number, line[:200]))
+            continue
+        record = dict(zip(fields, columns, strict=True))
+        qname = _normalize_qname(record.get("query", ""))
+        client = (
+            record.get("id.orig_h") or record.get("client") or record.get("src_ip") or "unknown"
+        ).strip()
+        if not qname or qname == "-":
+            parsed.malformed_lines.append((source, number, line[:200]))
+            continue
+        raw_qtype = (record.get("qtype_name") or record.get("qtype") or "A").strip().upper()
+        qtype = ZEEK_QTYPES.get(raw_qtype, raw_qtype) or "A"
+        timestamp = record.get("ts") or None
+        parsed.queries.append(
+            DnsQuery(
+                source=source,
+                line=number,
+                client=client or "unknown",
+                qname=qname,
+                qtype=qtype,
+                timestamp=timestamp,
+            )
+        )
+    return parsed
+
+
 def merge(parsed: ParsedDnsLog, other: ParsedDnsLog) -> None:
     parsed.queries.extend(other.queries)
     parsed.malformed_lines.extend(other.malformed_lines)
